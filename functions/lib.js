@@ -115,3 +115,119 @@ export function templateFeedback(s) {
   if (s.issues.length) line += ` To check: ${s.issues.join('; ')}.`;
   return line;
 }
+
+/**
+ * Turn raw activity timestamps into time blocks, so ChatGPT never does time-zone maths or padding itself.
+ * events: [{ at, source, what, link }] where `at` is an ISO time with zone, epoch seconds/ms, or a Slack ts ("1730912160.1234").
+ * Meetings also carry `end` and `response`; they count for their scheduled time only when accepted or organised.
+ * Activity less than `gap` minutes apart is one block; each block is padded by `padMin` either side, rounded to 5 minutes,
+ * at least `minLen` minutes, kept inside the day, and blocks never overlap (touching ones are merged).
+ */
+export function epochMs(at) {
+  if (typeof at === 'number') return at < 1e12 ? at * 1000 : at;
+  const s = String(at || '').trim();
+  if (/^\d{9,11}(\.\d+)?$/.test(s)) return Number(s) * 1000;
+  if (/^\d{12,14}$/.test(s)) return Number(s);
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(s)) return NaN; // no zone given: refuse rather than guess
+  return Date.parse(s);
+}
+/**
+ * Is this Zoom participant row the contractor? who: { emails: [], names: [] }.
+ * Email wins. Without an email (guests, people not signed in), the row's name must contain every word of a
+ * known name of two or more words. A first name alone never counts (two people can share it).
+ */
+const words = s => String(s || '').toLowerCase().replace(/\(.*?\)/g, ' ').normalize('NFD').replace(/[̀-ͯ]/g, '').match(/[a-z0-9]+/g) || [];
+export function zoomRowMatches(row, who) {
+  const email = String(row?.user_email || '').trim().toLowerCase();
+  const emails = (who?.emails || []).map(e => String(e).trim().toLowerCase());
+  if (email) return emails.includes(email);
+  const have = new Set(words(row?.name));
+  return (who?.names || []).some(n => { const w = words(n); return w.length >= 2 && w.every(x => have.has(x)); });
+}
+
+export function blocksFromEvents(date, events, { gap = 45, padMin = 15, minLen = 30 } = {}) {
+  const fmt = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const skipped = [];
+  const items = [];
+  const spans = []; // [startMin, endMin, activity[]]
+  const dayMin = ms => { const l = new Date(ms + TZ_OFFSET_MS); return { day: l.toISOString().slice(0, 10), min: l.getUTCHours() * 60 + l.getUTCMinutes(), time: l.toISOString().slice(11, 16) }; };
+  for (const e of Array.isArray(events) ? events : []) {
+    const ms = epochMs(e?.at);
+    if (Number.isNaN(ms)) { skipped.push({ ...e, why: 'timestamp missing or has no time zone' }); continue; }
+    const t = dayMin(ms);
+    if (t.day !== date) { skipped.push({ ...e, why: `not on ${date} in Lagos time` }); continue; }
+    const item = { min: t.min, time: t.time, source: e.source || '', what: String(e.what || '').slice(0, 200), link: isUrl(e.link) ? e.link.trim() : '' };
+    if (e.end != null && e.end !== '') {
+      // A meeting: counted for its scheduled time, only if the user accepted it or organised it.
+      const resp = String(e.response || '').toLowerCase();
+      if (!['accepted', 'organizer', 'organiser', 'attended', 'screenshot'].includes(resp)) { skipped.push({ ...e, why: resp ? `meeting ${resp}, not accepted` : 'meeting without a response (pass accepted or organizer)' }); continue; }
+      const endMs = epochMs(e.end);
+      if (Number.isNaN(endMs) || endMs <= ms) { skipped.push({ ...e, why: 'meeting end missing, has no time zone, or is before the start' }); continue; }
+      const te = dayMin(endMs);
+      const endMin = te.day === date ? te.min : 1439;
+      spans.push([Math.floor(t.min / 5) * 5, Math.min(1439, Math.ceil(endMin / 5) * 5), [{ ...item, end: te.day === date ? te.time : '23:59', response: resp }]]);
+      continue;
+    }
+    items.push(item);
+  }
+  items.sort((a, b) => a.min - b.min);
+  const groups = [];
+  for (const it of items) { const g = groups.at(-1); if (g && it.min - g.at(-1).min <= gap) g.push(it); else groups.push([it]); }
+  for (const g of groups) {
+    const start = Math.max(0, Math.floor((g[0].min - padMin) / 5) * 5);
+    let end = Math.min(1439, Math.ceil((g.at(-1).min + padMin) / 5) * 5);
+    if (end - start < minLen) end = Math.min(1439, start + minLen);
+    spans.push([start, end, g]);
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  const blocks = [];
+  for (const [start, end, act] of spans) {
+    const prev = blocks.at(-1);
+    if (prev && start <= prev.endMin) { prev.endMin = Math.max(prev.endMin, end); prev.activity.push(...act); continue; }
+    blocks.push({ startMin: start, endMin: end, activity: act.slice() });
+  }
+  for (const b of blocks) b.activity.sort((x, y) => x.min - y.min);
+  return {
+    date, timezone: 'Africa/Lagos (WAT, UTC+1)',
+    blocks: blocks.map(b => ({ start: fmt(b.startMin), end: fmt(b.endMin), hours: Math.round((b.endMin - b.startMin) / 60 * 100) / 100,
+      activity: b.activity.map(({ min, ...a }) => a), proofLinks: [...new Set(b.activity.map(a => a.link).filter(Boolean))] })),
+    skipped,
+  };
+}
+
+// File types accepted as proof: images, PDF, video, text/CSV and Office documents.
+const OFFICE = { doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+const BY_EXT = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  heic: 'image/heic', heif: 'image/heif', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', txt: 'text/plain', csv: 'text/csv', ...OFFICE };
+const OK_MIME = new RegExp(`^(image/|video/|application/pdf$|text/plain$|text/csv$|${Object.values(OFFICE).map(m => m.replace(/\./g, '\.')).join('$|')}$)`);
+
+/** The proof file's type: the given type if allowed, else worked out from the bytes or the file name. null if not allowed. */
+export function proofMime(name, given, bytes) {
+  const g = String(given || '').split(';')[0].trim().toLowerCase();
+  if (OK_MIME.test(g)) return g;
+  const b = bytes || Buffer.alloc(0), s = (i, n) => b.subarray(i, i + n).toString('latin1');
+  if (s(0, 5) === '%PDF-') return 'application/pdf';
+  if (b[0] === 0x89 && s(1, 3) === 'PNG') return 'image/png';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (s(0, 4) === 'GIF8') return 'image/gif';
+  if (s(0, 4) === 'RIFF' && s(8, 4) === 'WEBP') return 'image/webp';
+  if (s(4, 4) === 'ftyp') return /^(heic|heix|mif1)/.test(s(8, 4)) ? 'image/heic' : s(8, 2) === 'qt' ? 'video/quicktime' : 'video/mp4';
+  const ext = (String(name || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1];
+  return BY_EXT[ext] || null;
+}
+
+/** The fixed confirmation table shown before saving: every task with its time slot, hours and proof. */
+export function dayTable(report) {
+  const cell = v => String(v ?? '').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+  const tasks = (report.tasks || []).slice().sort((a, b) => (toMin(a.start) ?? 0) - (toMin(b.start) ?? 0));
+  const total = Math.round(tasks.reduce((s, t) => s + (t.hours || 0), 0) * 100) / 100;
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(report.date || '') ? new Date(report.date + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : report.date;
+  const rows = tasks.map((t, i) => {
+    const proof = [...(t.proofLinks || []).map((u, j) => `[link ${j + 1}](${u})`), ...(t.fileNames || []).map(() => 'screenshot')].join(', ') || 'none';
+    return `| ${i + 1} | ${t.start || '?'}–${t.end || '?'} | ${t.hours || 0} | ${cell(t.project)} | ${cell(t.task)} | ${t.outputs ?? 0}${t.outputType ? ' ' + cell(t.outputType) : ''} | ${proof} |`;
+  });
+  return [`**${day}: ${tasks.length} task${tasks.length === 1 ? '' : 's'}, ${total} h**`, '',
+    '| # | Time (WAT) | Hours | Project | What was done | Outputs | Proof |', '|---|---|---|---|---|---|---|', ...rows].join('\n');
+}

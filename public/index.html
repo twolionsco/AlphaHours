@@ -166,6 +166,11 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
   const toast = msg => { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => t.hidden = true, 2800); };
   const store = () => S.demo ? demoStore : S;
   const settings = () => ({ hoursPerWeek: 50, weeksPerMonth: 4, ...store().settings });
+  // Teams for the Team dropdown; managers can change the list under Settings.
+  // From the company's Slack team channels (#architect, #design, #engineering, #video, #finance, #fundraising,
+  // #talent, #admin-twolions, #content-and-social) and Mary Jane's tools list (Marketing, Social, Fitness).
+  const DEFAULT_TEAMS = ['Leadership', 'Architecture', 'Design', 'Engineering', 'Video', 'Marketing', 'Social', 'Fundraising', 'Talent & HR', 'Finance', 'Admin', 'Fitness'];
+  const teamList = () => (Array.isArray(settings().teams) && settings().teams.length ? settings().teams : DEFAULT_TEAMS);
   const monthlyHours = () => settings().hoursPerWeek * settings().weeksPerMonth;
   const rateFor = salary => salary ? Math.round(salary / monthlyHours() * 100) / 100 : 0;
   const manager = () => S.mode === 'manager' && (S.isManager || S.demo);
@@ -281,7 +286,7 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
     if (S.offline) { b.innerHTML = `<div class="banner"><span>This app isn’t connected to Firebase yet. Deploy it with Firebase Hosting (see README), or try the sample preview.</span><button data-action="demo-on">Preview with sample data</button></div>`; return; }
     if (S.loaded && !S.roster.length) { b.innerHTML = `<div class="banner"><span><strong>No contractors yet.</strong>${S.isManager ? ' Add your hourly team in Team &amp; rates.' : ' Your manager hasn’t added the team yet.'}</span>${S.isManager ? '<button class="primary" data-action="tab" data-tab="team">Add contractors</button>' : ''}</div>`; return; }
     if (manager() && S.loaded) {
-      const missing = people().filter(c => c.active !== false && !c.salary);
+      const missing = people().filter(c => c.active !== false && c.logsHours !== false && !c.salary); // salaried staff (Logs hours: No) need no rate
       if (missing.length) { b.innerHTML = `<div class="banner"><span><strong>Rates missing:</strong> add the monthly salary for ${missing.map(c => esc(c.name)).join(', ')} in Team &amp; rates. Pay shows $0 until then.</span><button data-action="tab" data-tab="team">Open Team &amp; rates</button></div>`; return; }
     }
     b.innerHTML = '';
@@ -318,7 +323,7 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
       try { const res = await S.assets.upload(file); r.proofFiles.push({ id: res.id, url: res.url, name: file.name || 'Screenshot', type: res.contentType || file.type }); }
       catch (err) {
         const c = err && err.code;
-        toast(c === 'unsupported_type' ? 'That file type can’t be uploaded. Use an image, PDF or video, or paste a link.' : /large|size/.test(String(c)) ? 'That file is over 20 MB. Upload a smaller file or paste a link.' : 'Upload failed. Try again, or paste a link.');
+        toast(c === 'unsupported_type' ? 'That file type can’t be uploaded. Use an image, PDF, Word, Excel, PowerPoint or video file, or paste a link.' : c === 'refused' ? 'The upload was refused. Check you are signed in with your work email, then try again or paste a link.' : /large|size/.test(String(c)) ? 'That file is over 20 MB. Upload a smaller file or paste a link.' : 'Upload failed. Try again, or paste a link.');
       } finally { S.uploading--; }
     }
     render();
@@ -352,13 +357,13 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
         <div class="tbl"><table><thead><tr><th>Time</th><th>Project</th><th colspan="2">What you did</th><th class="num">Hours</th><th>Status</th><th></th></tr></thead><tbody>${body}</tbody></table></div></div>`;
     }).join('');
     const rowsHtml = dr.rows.map((r, i) => `<div class="trow">
-        <label class="f" for="r${i}-start">Start<input id="r${i}-start" type="time" step="900" data-row="${i}" data-field="start" value="${esc(r.start)}"></label>
-        <label class="f" for="r${i}-end">End<input id="r${i}-end" type="time" step="900" data-row="${i}" data-field="end" value="${esc(r.end)}"></label>
+        <label class="f" for="r${i}-start">Start<input id="r${i}-start" type="time" step="60" data-row="${i}" data-field="start" value="${esc(r.start)}"></label>
+        <label class="f" for="r${i}-end">End<input id="r${i}-end" type="time" step="60" data-row="${i}" data-field="end" value="${esc(r.end)}"></label>
         <label class="f" for="r${i}-project">Project or client<input id="r${i}-project" list="projects" data-row="${i}" data-field="project" value="${esc(r.project)}" placeholder="e.g. Alpha City"></label>
         <label class="f task" for="r${i}-task">What you did<input id="r${i}-task" data-row="${i}" data-field="task" value="${esc(r.task)}" placeholder="e.g. Screened 6 candidate profiles for the ops role"></label>
         <label class="f" for="r${i}-out">Outputs<input id="r${i}-out" type="number" min="0" step="1" data-row="${i}" data-field="outputs" value="${esc(r.outputs ?? '')}" placeholder="e.g. 6" title="How many things you produced: emails sent, calls made, profiles screened, documents"></label>
         <div class="proof"><label class="f" for="r${i}-link">Proof of work<input id="r${i}-link" type="url" data-row="${i}" data-field="proofLink" value="${esc(r.proofLink)}" placeholder="Link to the work, document, email or Slack message"></label>
-          ${S.assets || S.demo ? `<label class="filebtn">Attach screenshot or file<input type="file" multiple data-upload="${i}" accept="image/*,application/pdf,video/*,text/plain,text/csv"></label>` : ''}
+          ${S.assets || S.demo ? `<label class="filebtn">Attach screenshot or file<input type="file" multiple data-upload="${i}" accept="image/*,video/*,.pdf,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx"></label>` : ''}
           <span class="chips">${(r.proofFiles || []).map((f, j) => `<span class="chip">${esc(f.name)}<button type="button" data-action="del-file" data-row="${i}" data-file="${j}" aria-label="Remove ${esc(f.name)}">×</button></span>`).join('')}</span></div>
         <span class="trow-h"><strong>${hrs(spanH(r.start, r.end))} h</strong>${dr.rows.length > 1 ? `<button type="button" class="small" data-action="del-row" data-row="${i}" aria-label="Remove task ${i + 1}">Remove</button>` : ''}</span>
       </div>`).join('');
@@ -469,9 +474,9 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
     const ed = S.editingContractor ? byId(S.editingContractor) : null;
     const list = people(); const mh = monthlyHours();
     return `<section class="panel"><div class="week-head"><h2>Team &amp; rates</h2><span class="muted">Only managers can see this page</span></div>
-      <div class="tbl"><table><thead><tr><th>#</th><th>Name</th><th>Role</th><th class="num">Old monthly salary</th><th class="num">Hourly rate</th><th class="num">Expected h / mo</th><th>Approver</th><th>Email</th><th>Status</th><th></th></tr></thead><tbody>
-      ${list.map(c => `<tr><td>${String(c.code || 0).padStart(3, '0')}</td><td>${esc(c.name)}</td><td>${esc(c.role)}</td><td class="num">${c.salary ? usd(c.salary) : '<span class="pill p-warn">Needed</span>'}</td><td class="num">${c.rate ? usd(c.rate) : '–'}</td><td class="num">${hrs(expectedOf(c))}</td><td>${esc(c.approver)}</td><td>${c.email ? esc(c.email) : '<span class="pill p-warn">Needed</span>'}</td>
-        <td>${c.active === false ? '<span class="pill p-draft">Inactive</span>' : '<span class="pill p-approved">Active</span>'}</td><td><button class="small" data-action="edit-contractor" data-id="${c.id}">Edit</button></td></tr>`).join('') || '<tr><td colspan="10" class="muted">No contractors yet.</td></tr>'}
+      <div class="tbl"><table><thead><tr><th>#</th><th>Name</th><th>Role</th><th>Team</th><th class="num">Old monthly salary</th><th class="num">Hourly rate</th><th class="num">Expected h / mo</th><th>Approver</th><th>Email</th><th>Status</th><th></th></tr></thead><tbody>
+      ${list.map(c => `<tr><td>${String(c.code || 0).padStart(3, '0')}</td><td>${esc(c.name)}</td><td>${esc(c.role)}</td><td>${c.team ? esc(c.team) : '<span class="muted">–</span>'}</td><td class="num">${c.salary ? usd(c.salary) : c.logsHours === false ? '<span class="muted">Not hourly</span>' : '<span class="pill p-warn">Needed</span>'}</td><td class="num">${c.rate ? usd(c.rate) : '–'}</td><td class="num">${c.logsHours === false ? '–' : hrs(expectedOf(c))}</td><td>${esc(c.approver)}</td><td>${c.email ? esc(c.email) : '<span class="pill p-warn">Needed</span>'}</td>
+        <td>${c.active === false ? '<span class="pill p-draft">Inactive</span>' : '<span class="pill p-approved">Active</span>'}</td><td><button class="small" data-action="edit-contractor" data-id="${c.id}">Edit</button></td></tr>`).join('') || '<tr><td colspan="11" class="muted">No contractors yet.</td></tr>'}
       </tbody></table></div>
       <p class="muted" style="margin:0">Hourly rate = monthly salary ÷ (${settings().hoursPerWeek} h a week × ${settings().weeksPerMonth} weeks) = salary ÷ ${hrs(mh)} h. For example, $1,000 a month becomes ${usd(rateFor(1000))} an hour.</p></section>
       <section class="panel"><h2>${ed ? 'Edit ' + esc(ed.name) : 'Add a contractor'}</h2>
@@ -479,17 +484,22 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
         <label class="f" for="c-name">Full name<input id="c-name" required value="${esc(ed?.name)}"></label>
         <label class="f" for="c-role">Role<input id="c-role" value="${esc(ed?.role)}"></label>
         <label class="f" for="c-email">Work email (Google sign-in)<input id="c-email" type="email" required value="${esc(ed?.email)}" placeholder="name@company.com"></label>
-        <label class="f" for="c-salary">Old monthly salary (USD)<input id="c-salary" type="number" min="0" step="1" value="${esc(ed?.salary)}"></label>
+        <label class="f" for="c-salary">Old monthly salary (USD, hourly staff only)<input id="c-salary" type="number" min="0" step="1" value="${esc(ed?.salary)}"></label>
         <label class="f" for="c-cap">Cap h / month (optional)<input id="c-cap" type="number" min="0" step="1" value="${esc(ed?.capHours || '')}"></label>
         <label class="f" for="c-appr">Approver<input id="c-appr" value="${esc(ed?.approver ?? 'Mary Jane, Bradford')}"></label>
         <label class="f" for="c-start">Start date<input id="c-start" type="date" value="${esc(ed?.startDate || '2026-11-02')}"></label>
+        <label class="f" for="c-hours">Logs hours<select id="c-hours"><option value="1"${ed?.logsHours !== false ? ' selected' : ''}>Yes (hourly)</option><option value="0"${ed?.logsHours === false ? ' selected' : ''}>No (work tracking only)</option></select></label>
+        <label class="f" for="c-team">Team<select id="c-team"><option value="">Choose a team</option>${[...new Set([...teamList(), ...(ed?.team ? [ed.team] : [])])].map(t => `<option${t === ed?.team ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+        <label class="f wide" for="c-tools">Tools they use<input id="c-tools" value="${esc(ed?.tools)}" placeholder="e.g. Figma, Asana, Google Drive, Photoshop"></label>
+        <label class="f wide" for="c-accounts">Tool accounts, if not their work email<input id="c-accounts" value="${esc(ed?.accounts)}" placeholder="e.g. github: jdoe, figma: Jane D, airtable: jane@gmail.com"></label>
         ${ed ? `<label class="f" for="c-active">Status<select id="c-active"><option value="1"${ed.active !== false ? ' selected' : ''}>Active</option><option value="0"${ed.active === false ? ' selected' : ''}>Inactive</option></select></label>` : ''}
         <span class="row-actions"><button class="primary" type="submit">${ed ? 'Save' : 'Add contractor'}</button>${ed ? '<button type="button" data-action="cancel-contractor">Cancel</button>' : ''}</span>
-      </form><p class="muted" style="margin:0">The hourly rate is worked out from the salary when you save.</p></section>
+      </form><p class="muted" style="margin:0">Only name and email are required. For people not paid hourly, set Logs hours to No and leave the salary empty. The hourly rate is worked out from the salary when you save.</p></section>
       <section class="panel"><h2>Settings</h2><form id="settings-form" class="form-grid">
         <label class="f" for="s-hpw">Expected hours a week<input id="s-hpw" type="number" min="1" max="80" step="1" value="${esc(settings().hoursPerWeek)}"></label>
         <label class="f wide" for="s-gpt">Team GPT link (shown to contractors)<input id="s-gpt" type="url" value="${esc(settings().gptUrl || '')}" placeholder="https://chatgpt.com/g/..."></label>
         <label class="f" for="s-wpm">Weeks a month<input id="s-wpm" type="number" min="4" max="5" step="0.01" value="${esc(settings().weeksPerMonth)}"></label>
+        <label class="f wide" for="s-teams">Teams (one per line; these fill the Team dropdown)<textarea id="s-teams" rows="6">${esc(teamList().join('\n'))}</textarea></label>
         <span class="row-actions"><button type="submit">Save and recalculate rates</button></span></form></section>`;
   }
 
@@ -579,14 +589,18 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
       const code = ed ? ed.code : Math.max(0, ...store().roster.map(c => c.code || 0)) + 1;
       const salary = Number($('#c-salary').value) || 0;
       const email = $('#c-email').value.trim().toLowerCase();
-      const rosterRow = { email, name: $('#c-name').value.trim(), role: $('#c-role').value.trim(), approver: $('#c-appr').value.trim(), code, startDate: $('#c-start').value || null, active: ed ? $('#c-active').value === '1' : true };
+      // Keep fields this form doesn't show (zoomEmail, remind, ...): put() replaces the whole record.
+      const prev = ed ? { ...(store().roster.find(r => r.id === ed.id) || {}) } : {}; delete prev.id;
+      const rosterRow = { ...prev, email, name: $('#c-name').value.trim(), role: $('#c-role').value.trim(), approver: $('#c-appr').value.trim(), code, startDate: $('#c-start').value || null, active: ed ? $('#c-active').value === '1' : true,
+        logsHours: $('#c-hours').value === '1', team: $('#c-team').value.trim(), tools: $('#c-tools').value.trim(), accounts: $('#c-accounts').value.trim() };
       const payRow = { salary, rate: rateFor(salary), capHours: Number($('#c-cap').value) || 0 };
       if (ed && ed.email && ed.email !== email) await remove('members', ed.email);
       if (await put('roster', id, rosterRow) && await put('pay', id, payRow) && (!email || await put('members', email, { contractorId: id }))) { S.editingContractor = null; toast(ed ? 'Saved' : `${rosterRow.name} added`); }
       render(); return;
     }
     if (f.id === 'settings-form') {
-      const s = { hoursPerWeek: Number($('#s-hpw').value) || 50, weeksPerMonth: Number($('#s-wpm').value) || 4, gptUrl: /^https:\/\//.test($('#s-gpt').value.trim()) ? $('#s-gpt').value.trim() : '' };
+      const teams = [...new Set($('#s-teams').value.split('\n').map(t => t.trim()).filter(Boolean))];
+      const s = { ...settings(), hoursPerWeek: Number($('#s-hpw').value) || 50, weeksPerMonth: Number($('#s-wpm').value) || 4, gptUrl: /^https:\/\//.test($('#s-gpt').value.trim()) ? $('#s-gpt').value.trim() : '', teams };
       if (S.demo) demoStore.settings = s; else if (!(await put('settings', 'main', s))) return;
       if (!S.demo) S.settings = s;
       for (const c of people()) if (c.salary) await patch('pay', c.id, { rate: rateFor(c.salary) });

@@ -40,7 +40,15 @@ service cloud.firestore {
     match /oauthCodes/{id} { allow read, write: if false; }
     match /oauthTokens/{id} { allow read, write: if false; }
     match /oauthRefresh/{id} { allow read, write: if false; }
+    match /oauthClients/{id} { allow read, write: if false; }
+    match /slackUsers/{id} { allow read, write: if false; }
+    match /slackStates/{id} { allow read, write: if false; }
     match /slackState/{id} { allow read, write: if false; }
+    // Team work collected from GitHub, Asana, Figma, Airtable and Drive: written by the server, read by managers.
+    match /activity/{id} { allow read: if isManager(); allow write: if false; }
+    match /workOpen/{id} { allow read: if isManager(); allow write: if false; }
+    match /workState/{id} { allow read: if isManager(); allow write: if false; }
+    match /dailyPosts/{id} { allow read, write: if false; }
 
     match /entries/{id} {
       allow read: if isManager() || (isMember() && resource.data.contractorId == myCid());

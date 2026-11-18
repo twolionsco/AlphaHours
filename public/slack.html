@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Slack · Alpha City Hours</title>
+<style>
+:root { --bg: #f6f7f4; --surface: #fff; --fg: #18211c; --muted: #5b675f; --accent: #1f6b4a; --line: #dbe0d8; --bad: #b3261e }
+@media (prefers-color-scheme: dark) { :root { --bg: #111613; --surface: #18201b; --fg: #e6ece7; --muted: #9aa89e; --accent: #5cc493; --line: #2c3730; --bad: #f2877e; color-scheme: dark } }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; display: grid; place-items: center; min-height: 100vh; padding: 16px; box-sizing: border-box }
+main { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 24px; max-width: 440px; width: 100%; display: grid; gap: 12px }
+h1 { font-size: 20px; margin: 0 } p { margin: 0; color: var(--muted) }
+button { font: inherit; font-weight: 600; border-radius: 8px; padding: 10px 16px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer }
+button:disabled { opacity: .5 } .err { color: var(--bad) }
+</style>
+<main>
+  <h1>Connect Slack to Alpha City Hours</h1>
+  <p>One time, about a minute. This lets the tracker count the Slack huddles you have in direct messages, so you don't need screenshots for them. It only reads huddle times, never shares your messages, and can't see pay.</p>
+  <p><strong>Step 1:</strong> sign in with your work Google account. <strong>Step 2:</strong> Slack opens: press <strong>Allow</strong>.</p>
+  <button id="go" disabled>Sign in with Google</button>
+  <p id="msg" role="status"></p>
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+const msg = document.getElementById('msg'), go = document.getElementById('go');
+const config = await fetch('/__/firebase/init.json').then(r => r.json()).catch(() => null);
+if (!config) { msg.textContent = 'This page could not load. Refresh and try again.'; msg.className = 'err'; }
+else {
+  const auth = getAuth(initializeApp(config));
+  go.disabled = false;
+  go.onclick = async () => {
+    go.disabled = true; msg.className = ''; msg.textContent = 'Signing in…';
+    try {
+      const cred = await signInWithPopup(auth, new GoogleAuthProvider());
+      const res = await fetch('/api/slack/link', { method: 'POST', headers: { Authorization: `Bearer ${await cred.user.getIdToken()}` } });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+      if (data.connected) { msg.textContent = `You're already connected, ${data.name}. Nothing else to do.`; return; }
+      msg.textContent = 'Opening Slack… press Allow.';
+      location.assign(data.url);
+    } catch (e) { msg.textContent = e.message || 'Sign-in failed. Try again.'; msg.className = 'err'; go.disabled = false; }
+  };
+}
+</script>
+</main>
+</html>

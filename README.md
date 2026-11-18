@@ -98,6 +98,50 @@ Needs Node.js 22, the Firebase CLI and the gcloud CLI.
 
 Contractors' Slack emails must match the emails in Team & rates.
 
+## Team work (GitHub, Asana, Figma, Airtable, Google Drive)
+
+Managers can ask the plugin what a team or a person did, for example "what did Design do this week?" or "what did Shedrack ship last week?". A summary of last week, team by team, is also posted to Slack every Monday at 08:30.
+
+**How it works:**
+- Every night at 02:00 the server reads the last two days from each connected tool. It uses one admin connection per tool, so nobody on the team installs anything.
+- Each action is matched to a person by work email, or by an account listed under **Tool accounts** in Team & rates. It is never matched by name alone.
+- Data is stored in the Firestore collections `activity`, `workOpen` (open and overdue Asana tasks) and `workState` (the last run and any error for each tool). Only the server can write them, and only managers can read them.
+- Only counts, titles and links are collected. Message text, file contents and emails are never read.
+
+**Set up each person** in Team & rates:
+- **Team:** for example `Design`. Separate several teams with commas.
+- **Tools they use:** for example `Figma, Asana, Google Drive, Photoshop`. Untracked tools (Photoshop, Revit, Premiere) are listed but not measured. A tracked tool that shows no activity is flagged as a gap.
+- **Tool accounts:** only where the account isn't their work email. For example `github: jdoe, figma: Jane D, airtable: jane@gmail.com`.
+
+**Connect the tools.** Each one is off until it's set up, and you can connect them in any order.
+1. **Secrets.** All four must exist before you deploy. Use `none` for any tool not connected yet:
+   ```bash
+   npx firebase functions:secrets:set GITHUB_KEY
+   npx firebase functions:secrets:set ASANA_TOKEN
+   npx firebase functions:secrets:set FIGMA_TOKEN
+   npx firebase functions:secrets:set AIRTABLE_TOKEN
+   ```
+2. **Google Drive:** set `WORK_DRIVE=on`. It uses the same Workspace delegation and scope as Meet attendance (`admin.reports.audit.readonly`, as `MEET_ADMIN_EMAIL`), so no new access is needed. The Drive audit log needs a Workspace edition that includes it.
+3. **GitHub:** an org owner creates a GitHub App under the org's settings with read-only Contents, Pull requests and Metadata, then installs it on the org.
+   - Set `GITHUB_APP_ID` and `GITHUB_INSTALLATION_ID`.
+   - Put the app's private key (the .pem text) in `GITHUB_KEY`.
+   - Alternative: leave both IDs empty and put a read-only fine-grained token for the org in `GITHUB_KEY`.
+4. **Asana:** an admin creates a service account token in the Admin console (Apps, Service accounts), which sees the whole workspace. Put it in `ASANA_TOKEN`.
+   - Without a service account, an admin's personal access token works, but it only sees projects that admin can see.
+   - Optionally set `ASANA_WORKSPACE_ID`.
+5. **Figma:** an admin creates a personal access token with read access to files, and puts it in `FIGMA_TOKEN`.
+   - Set `FIGMA_TEAM_IDS` to the number in figma.com/files/team/**<id>**.
+   - Figma reports people by display name, so add `figma: <name>` under each person's Tool accounts.
+6. **Airtable:** the base owner creates a personal access token with the scopes `data.records:read` and `schema.bases:read` on the bases to track, and puts it in `AIRTABLE_TOKEN`.
+   - Optionally list the bases in `AIRTABLE_BASE_IDS`.
+   - Airtable only says who changed a record through a **Created by** or **Last modified by** field, so add one to each table you want counted. Tables without one are named in the run's notes.
+7. **Slack post:** set `WORK_SUMMARY_CHANNEL` to a channel the bot is in, such as a private channel for the managers. Then deploy.
+
+**Check after connecting.** A manager can do these with their Firebase ID token:
+- Collect a day now: `POST /api/admin/work-collect {"date":"YYYY-MM-DD"}`. It returns the events found and matched for each tool, plus any errors.
+- Preview the Monday post: `POST /api/admin/work-summary` (it defaults to a dry run).
+- In ChatGPT, `list_teams` shows which tools are connected, with each one's last run and error.
+
 ## Day-to-day
 
 - **Add a manager:** in Firestore, collection `managers`, add a document whose ID is their email in lowercase. By design, this can't be done from the app.

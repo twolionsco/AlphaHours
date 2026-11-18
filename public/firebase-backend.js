@@ -47,15 +47,25 @@ function announce(backend) { window.__backend = backend; window.dispatchEvent(ne
     collection: path => makeQuery(path, []),
   };
 
+  const EXT_TYPES = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+    heic: 'image/heic', heif: 'image/heif', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', txt: 'text/plain', csv: 'text/csv',
+    doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+  const ALLOWED = /^(image\/|video\/|application\/pdf$|text\/plain$|text\/csv$|application\/msword$|application\/vnd\.ms-(excel|powerpoint)$|application\/vnd\.openxmlformats-officedocument\.)/;
   const assets = {
     async upload(file) {
       const user = auth.currentUser; if (!user) throw { code: 'not_signed_in' };
       const safe = (file.name || 'file').replace(/[^\w.\-]+/g, '_').slice(-80);
       const path = `proofs/${user.uid}/${Date.now()}-${safe}`;
       const r = ref(storage, path);
-      try { await uploadBytes(r, file, { contentType: file.type || 'application/octet-stream' }); }
-      catch (e) { throw { code: /unauthorized/.test(e.code) ? 'unsupported_type' : 'upload_failed', message: e.message }; }
-      return { id: path, url: await getDownloadURL(r), contentType: file.type };
+      // Some browsers give no type for PDFs or Office files; work it out from the name so the upload isn't refused.
+      const ext = (safe.toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1];
+      const contentType = file.type || EXT_TYPES[ext] || 'application/octet-stream';
+      if (!ALLOWED.test(contentType)) throw { code: 'unsupported_type' };
+      try { await uploadBytes(r, file, { contentType }); }
+      catch (e) { throw { code: /unauthorized/.test(e.code) ? 'refused' : 'upload_failed', message: e.message }; }
+      return { id: path, url: await getDownloadURL(r), contentType };
     },
   };
 

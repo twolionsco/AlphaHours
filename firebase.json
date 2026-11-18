@@ -3,7 +3,8 @@
     "public": "public",
     "ignore": ["firebase.json", "**/.*"],
     "rewrites": [
-      { "source": "/api/**", "function": { "functionId": "api", "region": "europe-west1" } }
+      { "source": "/api/**", "function": { "functionId": "api", "region": "europe-west1" } },
+      { "source": "/.well-known/**", "function": { "functionId": "api", "region": "europe-west1" } }
     ],
     "headers": [
       { "source": "**", "headers": [

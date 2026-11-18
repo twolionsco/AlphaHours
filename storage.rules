@@ -1,6 +1,6 @@
 rules_version = '2';
 // Proof-of-work files: each person uploads into their own folder.
-// Allowed: images, PDF, video, plain text and CSV, up to 20 MB.
+// Allowed: images, PDF, video, plain text, CSV and Office documents, up to 20 MB.
 service firebase.storage {
   match /b/{bucket}/o {
     function onTeam() {
@@ -12,7 +12,7 @@ service firebase.storage {
       allow read: if onTeam();
       allow create: if onTeam() && request.auth.uid == uid
         && request.resource.size < 20 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*|application/pdf|video/.*|text/plain|text/csv');
+        && request.resource.contentType.matches('image/.*|application/pdf|video/.*|text/plain|text/csv|application/msword|application/vnd[.]ms-excel|application/vnd[.]ms-powerpoint|application/vnd[.]openxmlformats-officedocument[.].*');
       allow delete: if request.auth != null && request.auth.uid == uid;
     }
   }

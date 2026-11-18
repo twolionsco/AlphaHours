@@ -33,7 +33,7 @@ else {
     try {
       const cred = await signInWithPopup(auth, new GoogleAuthProvider());
       const res = await fetch('/api/oauth/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken: await cred.user.getIdToken(), client_id: params.get('client_id'), redirect_uri: params.get('redirect_uri'), state: params.get('state') || '' }) });
+        body: JSON.stringify({ idToken: await cred.user.getIdToken(), client_id: params.get('client_id'), redirect_uri: params.get('redirect_uri'), state: params.get('state') || '', code_challenge: params.get('code_challenge') || '' }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Sign-in failed.');
       msg.textContent = `Connected as ${data.name}. Returning to ChatGPT…`;

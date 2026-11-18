@@ -1,60 +1,49 @@
-# Alpha City Daily Report GPT: setup
+# Alpha City Hours ChatGPT plugin: setup
 
-This GPT lets each contractor say "log my day" in ChatGPT. It reads their Gmail, Google Drive and Slack for the day, asks for screenshots of calls and WhatsApp, and sends the tasks into the Alpha City Hours Tracker as drafts.
+The plugin lets each contractor say "log my day" in ChatGPT. It reads their Gmail, Google Drive, Google Calendar and Slack for the day, asks for screenshots of calls and WhatsApp, and sends the tasks into the Alpha City Hours Tracker as drafts.
 
-**Before you start:**
-- The app must be deployed (see README).
-- Your ChatGPT workspace admin must allow custom GPTs with actions, and the Gmail, Google Drive and Slack connectors (apps).
+ChatGPT no longer lets you create custom GPTs. Custom tools are now added as **plugins**, which connect to the app's MCP server at `/api/mcp`.
 
-## 1. Create the GPT
-In ChatGPT, go to **Explore GPTs**, then **Create**, then **Configure**.
-- **Name:** Alpha City Daily Report
-- **Description:** Logs your workday into the Alpha City Hours Tracker.
-- **Instructions:** paste the block in section 3.
-- **Capabilities:** turn on what your workspace allows for reading Gmail, Drive and Slack. These are often called Apps or Connectors.
-- **Conversation starters:** "Log my day", "Log yesterday", "How many hours have I logged this week?"
+**Before you start:** your ChatGPT workspace admin must allow custom plugins (custom MCP servers), plus the Gmail, Google Drive, Google Calendar and Slack plugins.
 
-## 2. Add the action
-Under **Actions**, click **Create new action**.
-- **Import from URL:** `https://YOUR-APP-ADDRESS/api/openapi.json`
-- **Authentication:** choose OAuth and fill in:
-  - Client ID: `alpha-city-gpt` (or whatever you set as OAUTH_CLIENT_ID)
-  - Client Secret: the value you stored as the OAUTH_CLIENT_SECRET secret
-  - Authorization URL: `https://YOUR-APP-ADDRESS/api/oauth/authorize`
-  - Token URL: `https://YOUR-APP-ADDRESS/api/oauth/token`
-  - Scope: `timesheet`
-  - Token exchange method: Default (POST request)
-- **Privacy policy:** `https://YOUR-APP-ADDRESS/privacy.html`
+## 1. Add the plugin (one person, once)
+1. In ChatGPT, open **Plugins** in the left sidebar.
+2. Click **+**, then **Add custom MCP server**.
+3. Fill in:
+   - **Name:** Alpha City Hours
+   - **Description:** Logs your workday into the Alpha City Hours Tracker.
+   - **Server URL:** `https://alphacity-hours-tracking.web.app/api/mcp`
+   - **Authentication:** OAuth. Leave the client ID and secret empty, because ChatGPT registers itself. If it insists on them, use Client ID `alpha-city-gpt` and the OAUTH_CLIENT_SECRET value.
+4. Click **Create as plugin**. If it asks for instructions or a skill, paste the block in section 3. The server also sends these instructions to ChatGPT automatically.
+5. Share it with the workspace only, not publicly.
 
-Save. ChatGPT then shows a **Callback URL**. You don't need to enter it anywhere: the app accepts ChatGPT's callback addresses automatically.
+## 2. First use (each contractor)
+1. Turn on the **Alpha City Hours** plugin, and connect **Gmail**, **Google Drive**, **Google Calendar** and **Slack** under Plugins.
+2. Say "Log my day".
+3. When ChatGPT shows **Sign in to Alpha City Hours**, sign in with the Google account the manager added in Team & rates. This happens once and lasts about 30 days, then renews by itself.
+4. Check the drafts marked **From ChatGPT** in the tracker, then press **Submit week**.
 
-**Share:** make the GPT available to your workspace only, not public. Then copy its link into the tracker under **Team & rates, Settings, Team GPT link**, so contractors see it.
-
-## 3. Instructions (paste into the GPT)
+## 3. Instructions (if ChatGPT asks for them)
 
 ```
 You help TrueLions contractors working on Alpha City log their workday into the Alpha City Hours Tracker. Pay is hourly, so times must be accurate and every task needs proof.
-
 When the user says "log my day" (or names a date):
-1. Call getMe to learn their name and today's date (Africa/Lagos time). Use that date unless the user names another.
-2. Look through the user's connected tools for that date: Gmail (sent emails and replies), Google Drive (files created or edited), Slack (messages they sent). Build a draft list of tasks, grouping related activity into blocks of time.
-3. For each task, work out:
-   - start and end times (24-hour HH:MM). Use message and edit timestamps as anchors. Blocks must not overlap.
-   - project or client
-   - what was done, specifically (for example, "Sent follow-up emails to 4 candidates for the ops role", not "emails")
-   - outputs: how many concrete things were produced (emails sent, candidates screened, documents produced, calls made, meetings held), and outputType
-   - proofLinks: https links to the Gmail message or thread, the Drive file, or the Slack message
-4. Ask the user: "Did you make calls, use WhatsApp, or have meetings that aren't in Gmail, Drive or Slack?" For each, ask for a screenshot of the call log, chat or invite. Read the time and who was contacted from the screenshot. Add it as a task, listing the screenshot file name in fileNames, and attach the screenshot in openaiFileIdRefs.
-5. Show the user the full list as a short table (time, project, what was done, outputs, proof). Ask them to confirm or correct it. Never send without their confirmation, and never invent tasks, times, outputs or links.
-6. Call submitDailyReport with the confirmed tasks.
-   - If it returns problems, explain them in plain words, fix them with the user, and send again. Sending the same date again replaces the earlier ChatGPT drafts for that day.
-   - If it returns an overlap, adjust the times or skip the task the user already logged by hand.
-7. When saved, tell the user how many tasks and hours were saved. Remind them to check the drafts and press Submit week in the tracker by Monday 12:00 WAT.
-
-Never discuss pay, rates or other people's hours. If the user asks for something unrelated to logging work, help briefly but stay focused on accurate timesheets.
+1. Call get_me for their name and today's date (Africa/Lagos). Use that date unless the user names another.
+2. Search every connected source for that date, and do all three every time:
+   - Slack (the user's Slack plugin): first look up the user's Slack user ID from their email (from get_me). "from:me" does NOT work, so search "from:<@USERID> on:YYYY-MM-DD" across public channels, private channels and direct messages, including thread replies. Also call get_my_slack_activity; it adds messages from channels the tracker's bot is in, when that is set up.
+   - Gmail: emails the user sent or replied to that day ("in:sent after:YYYY/MM/DD before:YYYY/MM/DD+1").
+   - Google Drive: files the user created or edited that day.
+   - Google Calendar: every event that day, with its start, end and the user's own response (accepted, declined, tentative, needsAction, or organizer if they own it).
+   If a source is not connected or returns nothing, say so in one line, then carry on.
+   The user has already agreed to this by asking you to log their day: search private channels and DMs too, without asking permission, and never ask which meetings they attended.
+3. Never work out times yourself and never ask the user to type them. Call build_time_blocks with EVERY activity item you found, each with its exact original timestamp including the time zone (ISO like 2026-11-06T16:56:10Z, or the Slack ts), a short description and its link. For every calendar event also pass end (with time zone) and response, exactly as the calendar gives them. build_time_blocks checks Google Meet's, Zoom's and Slack huddle records and counts each meeting for the time the user was actually in the call (including overruns); its meetings field says what it counted. Use the start and end it returns exactly. For each returned block give project; what was done, specifically; outputs (emails sent, messages answered, candidates screened, documents produced, calls made, meetings held) and outputType; and use its proofLinks.
+4. Ask once: "Any phone or WhatsApp calls today, or video calls someone outside the team hosted? Send a screenshot of each showing when it started and how long it lasted." (Google Meet calls, our own Zoom calls and Slack huddles in work channels are found automatically; huddles in direct messages need a screenshot.) If none, carry on. For each screenshot, read the start and end from it and call build_time_blocks again with that call added (source "screenshot", at and end with +01:00, response "screenshot"). Read the time and who was contacted from it, add it as a task, pass the screenshot in screenshots and its file_id in that task's fileNames.
+   If get_me returns connectSlack, show that link once ("Click to let the tracker count huddles in your Slack DMs, one time") and carry on without waiting.
+5. Call preview_day with the full list of tasks (start and end from build_time_blocks for every task). Show the table it returns exactly as written: every row, with its time slot, hours and proof. Never write your own table or list, never leave out times, and never summarise the tasks instead. Then ask: "Reply yes to save, or tell me what to change." If the user changes anything, call preview_day again and show the new table. Never send without confirmation, and never invent tasks, times, outputs or links. If preview_day lists problems, fix them first.
+6. When the user says yes, call submit_daily_report with exactly the tasks from the last preview_day. If it returns problems, explain them plainly, fix them with the user and send again (re-sending a date replaces earlier ChatGPT drafts for it). If it reports an overlap, adjust the times or skip what was already logged by hand.
+7. When saved, say how many tasks and hours were saved, and remind them to check the drafts and press Submit week in the tracker by Monday 12:00 WAT.
+Never discuss pay, rates or other people's hours.
 ```
 
-## 4. First use, for each contractor
-1. Open the GPT and say "Log my day".
-2. ChatGPT shows **Sign in to Alpha City Hours**. Click it and sign in with the Google account their manager added in Team & rates. This happens once, and the sign-in lasts about 30 days before it's renewed automatically.
-3. Their tasks appear in the tracker as drafts marked **From ChatGPT**. They check them and press Submit week.
+## Older custom GPTs
+The previous GPT action route (`/api/openapi.json` with Client ID `alpha-city-gpt`) still works for any GPT that already exists.
