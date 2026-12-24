@@ -142,6 +142,15 @@ Managers can ask the plugin what a team or a person did, for example "what did D
 - Preview the Monday post: `POST /api/admin/work-summary` (it defaults to a dry run).
 - In ChatGPT, `list_teams` shows which tools are connected, with each one's last run and error.
 
+## Hours audit (Mary Jane)
+Advisory checks on every timesheet entry; it never approves, returns or edits entries, changes rates or pays anyone.
+- **Checks:** invalid dates/times, duration not matching start/end, overlaps, duplicates, missing/malformed/generic proof, the same proof used on different days, Slack proof posted on another day, vague tasks, bad output counts, days over 10 h; payroll: missing rate, rate not matching salary ÷ monthly hours, over cap.
+- **Classes:** Ready for approval (no exception found; proof not opened), Requires clarification (a follow-up message is drafted), Requires manager review.
+- **Where:** the manager dashboard *Audit* tab (live) and an audit pill on each entry in *Approvals*; in ChatGPT, managers get `get_approval_statuses`, `get_audit_flags`, `get_team_timesheets`, `get_payroll_summary`, `get_weekly_audit_summary` (not listed for contractors; the manager role is re-checked on every call).
+- **Schedule (WAT):** any entry change re-audits its month within 15 minutes (`hoursAuditEntryChanged` + `hoursAuditQueue`); 09:00 daily review of outstanding issues (`hoursAuditDaily`); Monday 12:30 weekly summary (`hoursAuditWeekly`); 5th of the month 10:00 payroll report for the month before (`hoursAuditMonthly`). Results: `hoursAuditMonths/{month}`, `hoursAuditReports/*` (managers read, server writes).
+- **Bradford's Google Sheet:** create a sheet, share it (Editor) with `531402119414-compute@developer.gserviceaccount.com`, put its ID in `AUDIT_SHEET_ID` in `functions/.env` and deploy. The weekly job appends to *Weekly audit*, the monthly job to *Monthly payroll*. The tracker stays the source of truth.
+- Code: `functions/audit-core.js` (checks; copied to `public/audit-core.js` for the dashboard), `functions/audit-service.js` (manager gate, tools), `functions/test/audit.test.js`.
+
 ## Day-to-day
 
 - **Add a manager:** in Firestore, collection `managers`, add a document whose ID is their email in lowercase. By design, this can't be done from the app.

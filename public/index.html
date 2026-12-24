@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <script type="module" src="firebase-backend.js"></script>
+<script type="module">import { buildAudit } from './audit-core.js'; window.HoursAudit = { buildAudit }; window.dispatchEvent(new Event('audit-ready'));</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=Public+Sans:wght@400;500;600&display=swap">
 <style>
@@ -242,7 +243,7 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
   }
 
   // ---------- render ----------
-  const TABS_M = [['approve', 'Approvals'], ['scores', 'AI scores'], ['flags', 'Flags'], ['pay', 'Pay'], ['team', 'Team & rates'], ['log', 'Log hours']];
+  const TABS_M = [['approve', 'Approvals'], ['audit', 'Audit'], ['scores', 'AI scores'], ['flags', 'Flags'], ['pay', 'Pay'], ['team', 'Team & rates'], ['log', 'Log hours']];
   const TABS_C = [['log', 'My hours']];
 
   const softRender = () => { if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#view form')) { S.pending = true; return; } render(); };
@@ -267,11 +268,13 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
     renderPeoplePicker(); renderBanner();
     const pending = monthEntries().filter(e => e.status === 'submitted').length;
     const flags = isM ? computeFlags() : [];
+    S.audit = isM ? auditNow() : null;
+    const openAudit = S.audit ? S.audit.results.filter(auditOpen) : [];
     const tabs = isM ? TABS_M : TABS_C;
-    $('#tabs').innerHTML = tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === S.tab}">${esc(l)}${k === 'approve' ? ` <span class="count${pending ? ' hot' : ''}">${pending}</span>` : ''}${k === 'flags' ? ` <span class="count${flags.some(f => f.sev === 'bad') ? ' hot' : ''}">${flags.length}</span>` : ''}</button>`).join('');
+    $('#tabs').innerHTML = tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${k === S.tab}">${esc(l)}${k === 'approve' ? ` <span class="count${pending ? ' hot' : ''}">${pending}</span>` : ''}${k === 'flags' ? ` <span class="count${flags.some(f => f.sev === 'bad') ? ' hot' : ''}">${flags.length}</span>` : ''}${k === 'audit' && S.audit ? ` <span class="count${openAudit.some(r => r.classification === 'requires_manager_review') ? ' hot' : ''}">${openAudit.length}</span>` : ''}</button>`).join('');
     const v = $('#view');
     if (!S.loaded && !S.demo) { v.innerHTML = `<div class="empty">Loading timesheets…</div>`; return; }
-    v.innerHTML = ({ log: viewLog, approve: viewApprove, flags: () => viewFlags(flags), scores: viewScores, pay: viewPay, team: viewTeam })[S.tab]();
+    v.innerHTML = ({ log: viewLog, approve: viewApprove, audit: viewAudit, flags: () => viewFlags(flags), scores: viewScores, pay: viewPay, team: viewTeam })[S.tab]();
   }
 
   function renderPeoplePicker() {
@@ -401,7 +404,7 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
       return `<div class="week"><div class="week-head"><h3>${esc(c?.name || 'Unknown')} · week of ${fmtDay(w)} · ${hrs(t)} h ${nf ? `<span class="pill p-warn">${nf} flag${nf > 1 ? 's' : ''}</span>` : ''}</h3>
         <span class="row-actions">${list.some(e => scoreOf(e.contractorId, e.date)?.recommendation === 'approve') ? `<button class="ok small" data-action="approve-recommended" data-key="${k}">Approve recommended days</button>` : ''}<button class="ok small" data-action="approve-group" data-key="${k}">Approve all ${list.length}</button></span></div>
         <div class="tbl"><table><thead><tr><th>Date</th><th>Time</th><th>Project</th><th>What they did</th><th class="num">Hours</th><th></th></tr></thead><tbody>
-        ${list.map((e, i) => `${i === 0 || list.at(i - 1).date !== e.date ? `<tr class="dayrow"><th colspan="4">${fmtDay(e.date)}${dow(e.date) % 6 === 0 ? ' <span class="pill p-warn">Weekend</span>' : ''} ${scorePill(scoreOf(e.contractorId, e.date))}${scoreOf(e.contractorId, e.date)?.feedback ? `<div class="muted fb">${esc(scoreOf(e.contractorId, e.date).feedback)}</div>` : ''}</th><th class="num">${hrs(list.filter(x => x.date === e.date).reduce((s, x) => s + Number(x.hours), 0))} h</th><th></th></tr>` : ''}<tr><td></td><td class="time">${timeLabel(e)}</td><td>${esc(e.project)}</td><td>${esc(e.task)}${proofHtml(e)}${metaHtml(e)}
+        ${list.map((e, i) => `${i === 0 || list.at(i - 1).date !== e.date ? `<tr class="dayrow"><th colspan="4">${fmtDay(e.date)}${dow(e.date) % 6 === 0 ? ' <span class="pill p-warn">Weekend</span>' : ''} ${scorePill(scoreOf(e.contractorId, e.date))}${scoreOf(e.contractorId, e.date)?.feedback ? `<div class="muted fb">${esc(scoreOf(e.contractorId, e.date).feedback)}</div>` : ''}</th><th class="num">${hrs(list.filter(x => x.date === e.date).reduce((s, x) => s + Number(x.hours), 0))} h</th><th></th></tr>` : ''}<tr><td></td><td class="time">${timeLabel(e)}</td><td>${esc(e.project)}</td><td>${auditPill(e.id)}${esc(e.task)}${proofHtml(e)}${metaHtml(e)}
           ${S.rejecting === e.id ? `<form class="reject-box" data-reject="${e.id}"><input id="rj-${e.id}" required placeholder="Reason, e.g. split by project"><button class="no small" type="submit">Return</button><button class="small" type="button" data-action="cancel-reject">Cancel</button></form>` : ''}</td>
           <td class="num">${hrs(e.hours)}</td><td><span class="row-actions"><button class="ok small" data-action="approve" data-id="${e.id}">Approve</button><button class="no small" data-action="reject" data-id="${e.id}">Return</button></span></td></tr>`).join('')}
         </tbody></table></div></div>`;
@@ -414,6 +417,50 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
     </div>
     <section class="panel"><div class="week-head"><h2>Approvals · ${fmtMonth(S.month)}</h2><span class="muted">Approve by Wednesday 17:00 WAT</span></div>
       ${html || '<div class="empty">Nothing waiting for approval. Submitted weeks appear here.</div>'}</section>`;
+  }
+
+  // ---------- hours audit (advisory; same checks as the server and the ChatGPT audit tools) ----------
+  const AUDIT_LABEL = { ready_for_approval: 'Ready for approval', requires_clarification: 'Requires clarification', requires_manager_review: 'Requires manager review', approved_no_exception: 'Approved', draft: 'Draft', returned: 'Returned' };
+  const AUDIT_PILL = { ready_for_approval: 'p-approved', requires_clarification: 'p-warn', requires_manager_review: 'p-rejected', approved_no_exception: 'p-approved', draft: 'p-draft', returned: 'p-rejected' };
+  const auditOpen = r => (r.status === 'submitted' && r.classification !== 'ready_for_approval') || (r.status === 'approved' && r.flags.length > 0);
+  function auditNow() {
+    if (!window.HoursAudit || !S.month) return null;
+    const st = store();
+    try { return window.HoursAudit.buildAudit({ month: S.month, entries: st.entries, roster: st.roster, pay: st.pay || [], settings: settings() }); } catch (e) { return null; }
+  }
+  const auditRow = id => S.audit && S.audit.results.find(r => r.id === id);
+  function auditPill(id) {
+    const r = auditRow(id); if (!r || r.status !== 'submitted') return '';
+    return `<span class="pill ${AUDIT_PILL[r.classification]}" title="${esc(r.flags.map(f => f.message).join(' ') || 'No exceptions found. Evidence not independently verified.')}">${esc(AUDIT_LABEL[r.classification])}</span> `;
+  }
+  function viewAudit() {
+    const a = S.audit;
+    if (!a) return `<section class="panel"><div class="empty">Audit is loading…</div></section>`;
+    const sub = a.results.filter(r => r.status === 'submitted');
+    const n = c => sub.filter(r => r.classification === c).length;
+    const appEx = a.results.filter(r => r.status === 'approved' && r.flags.length);
+    const group = (title, list, note) => list.length ? `<section class="panel"><div class="week-head"><h2>${title} · ${list.length}</h2><span class="muted">${note}</span></div>
+      <div class="tbl"><table><thead><tr><th>Who</th><th>Date</th><th>Time</th><th>What they did</th><th class="num">Hours</th><th>Issues</th><th></th></tr></thead><tbody>
+      ${list.map(r => `<tr><td>${esc(r.name)}</td><td>${fmtDay(r.date)}</td><td class="time">${esc(r.start || '')}–${esc(r.end || '')}</td><td>${esc(r.project)} · ${esc(r.task)}</td><td class="num">${hrs(r.hours || 0)}</td>
+        <td>${r.flags.map(f => `<div><span class="pill ${f.severity === 'manager' ? 'p-rejected' : 'p-warn'}">${esc(f.code.replace(/_/g, ' ').toLowerCase())}</span> <span class="muted">${esc(f.message)}</span></div>`).join('')}</td>
+        <td>${r.followUpDraft ? `<button class="small" data-action="copy-followup" data-id="${esc(r.id)}">Copy message</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div></section>` : '';
+    const payFlags = a.payroll.filter(p => p.flags.length);
+    const d = S.auditDaily;
+    return `<div class="stats">
+      <div class="stat"><div class="k">Ready for approval</div><div class="v">${n('ready_for_approval')}</div><div class="muted">submitted, no exceptions</div></div>
+      <div class="stat"><div class="k">Requires clarification</div><div class="v">${n('requires_clarification')}</div><div class="muted">ask the contractor</div></div>
+      <div class="stat"><div class="k">Requires manager review</div><div class="v">${n('requires_manager_review')}</div><div class="muted">your decision</div></div>
+      <div class="stat"><div class="k">Approved with an exception</div><div class="v">${appEx.length}</div><div class="muted">${fmtMonth(S.month)}</div></div>
+    </div>
+    <section class="panel"><div class="week-head"><h2>Hours audit · ${fmtMonth(S.month)}</h2><span class="muted">Checked live. Re-checked automatically when an entry is corrected.</span></div>
+      <p class="muted" style="margin:0">Advisory only: the audit never approves, returns or edits entries, changes rates or pays anyone. “Ready for approval” means no exception was found; proof links are not opened or verified. ${d ? `09:00 review today: ${d.outstanding} outstanding${d.newSinceYesterday != null ? `, ${d.newSinceYesterday} new since yesterday` : ''}.` : ''}</p></section>
+    ${group('Requires manager review', sub.filter(r => r.classification === 'requires_manager_review'), 'Overlaps, duplicates, wrong durations, rate or roster problems')}
+    ${group('Requires clarification', sub.filter(r => r.classification === 'requires_clarification'), 'Copy the message and send it to the contractor')}
+    ${group('Approved with an exception', appEx, 'Already approved; reconcile before payroll')}
+    ${payFlags.length ? `<section class="panel"><div class="week-head"><h2>Payroll checks · ${payFlags.length}</h2><span class="muted">Approved hours × stored rate</span></div>
+      ${payFlags.map(p => `<div class="flag"><span class="pill p-warn">${esc(p.flags.map(f => f.code.replace(/_/g, ' ').toLowerCase()).join(', '))}</span><div><strong>${esc(p.name)}</strong> · ${hrs(p.approvedHours)} h approved · ${esc(p.flags.map(f => f.message).join(' '))}</div></div>`).join('')}</section>` : ''}
+    ${!n('requires_manager_review') && !n('requires_clarification') && !appEx.length ? '<section class="panel"><div class="empty">No open audit issues this month.</div></section>' : ''}`;
   }
 
   function viewScores() {
@@ -526,6 +573,7 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
       for (const e of list) await patch('entries', e.id, { status: 'submitted', submittedAt: now });
       toast(`Submitted ${list.length} entr${list.length === 1 ? 'y' : 'ies'} for approval`); return;
     }
+    if (a === 'copy-followup') { const r = auditRow(b.dataset.id); if (r?.followUpDraft) { try { await navigator.clipboard.writeText(r.followUpDraft); toast('Message copied'); } catch (e) { toast('Could not copy'); } } return; }
     if (a === 'approve') { if (await patch('entries', id, { status: 'approved', decidedAt: new Date().toISOString(), reason: '' })) toast('Approved'); return; }
     if (a === 'approve-group') {
       const [cid, w] = b.dataset.key.split('|'); const now = new Date().toISOString();
@@ -704,6 +752,7 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
       if (!S.isManager) S.me = S.myCid;
       const db = S.db, t = setTimeout(() => { S.loaded = true; render(); }, 10000);
       unsubs.push(db.collection('roster').onSnapshot(snap => { clearTimeout(t); S.roster = snap.docs.map(d => ({ id: d.id, ...d.data() })); S.loaded = true; softRender(); }, () => { S.loaded = true; render(); }));
+      if (S.isManager) unsubs.push(db.doc(`hoursAuditReports/daily-${todayWAT()}`).onSnapshot(s => { S.auditDaily = s.exists ? s.data() : null; softRender(); }, () => {}));
       if (S.isManager) unsubs.push(db.collection('pay').onSnapshot(snap => { S.pay = snap.docs.map(d => ({ id: d.id, ...d.data() })); softRender(); }, () => {}));
       unsubs.push(db.doc('settings/main').onSnapshot(s => { if (s.exists) S.settings = { hoursPerWeek: 50, weeksPerMonth: 4, ...s.data() }; softRender(); }, () => {}));
       subscribeEntries();
@@ -714,6 +763,7 @@ img.thumb { width: 56px; height: 40px; object-fit: cover; border-radius: 4px; bo
     S.backend = backend; S.db = backend.db; S.assets = backend.assets;
     backend.onUser(user => startSession(user));
   }
+  window.addEventListener('audit-ready', () => softRender());
   if (window.__backend !== undefined) onBackend(window.__backend);
   else window.addEventListener('backend-ready', () => onBackend(window.__backend), { once: true });
   setTimeout(() => { if (!S.backend && !S.offline) onBackend(null); }, 12000);

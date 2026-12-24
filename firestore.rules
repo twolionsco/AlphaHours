@@ -49,6 +49,9 @@ service cloud.firestore {
     match /workOpen/{id} { allow read: if isManager(); allow write: if false; }
     match /workState/{id} { allow read: if isManager(); allow write: if false; }
     match /dailyPosts/{id} { allow read, write: if false; }
+    // Hours audit (advisory, written by the server only; payroll reports included): managers read.
+    match /hoursAuditMonths/{id} { allow read: if isManager(); allow write: if false; }
+    match /hoursAuditReports/{id} { allow read: if isManager(); allow write: if false; }
 
     match /entries/{id} {
       allow read: if isManager() || (isMember() && resource.data.contractorId == myCid());

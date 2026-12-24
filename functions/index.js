@@ -9,15 +9,18 @@
 // Scheduled: nightly scoring, Slack report import, Slack reminders.
 import { onRequest } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { defineSecret, defineString } from 'firebase-functions/params';
 import { logger } from 'firebase-functions/v2';
 import { initializeApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { getStorage } from 'firebase-admin/storage';
 import express from 'express';
 import crypto from 'node:crypto';
 import { validateReport, overlapProblems, dayTotals, scoreDays, templateFeedback, todayWAT, addDays, weekStart, dow, isUrl, blocksFromEvents, epochMs, zoomRowMatches, proofMime, dayTable } from './lib.js';
+import { monthOK } from './audit-core.js';
+import { AUDIT_TOOLS, callAuditTool, AuditError, loadMonth, weekSummary, lastMonday } from './audit-service.js';
 import { TOOLS as WORK_TOOLS, dayWindow, lagosDate, personIndex, matchPerson, actorKey, parseAccounts, teamsOf, toolsOf, summarise, slackText, collectDrive, collectGithub, collectAsana, collectFigma, collectAirtable } from './work.js';
 
 initializeApp();
@@ -53,6 +56,7 @@ const FIGMA_TEAM_IDS = defineString('FIGMA_TEAM_IDS', { default: '' }); // comma
 const AIRTABLE_TOKEN = defineSecret('AIRTABLE_TOKEN');
 const AIRTABLE_BASE_IDS = defineString('AIRTABLE_BASE_IDS', { default: '' }); // comma-separated; empty = every base the token can see
 const WORK_SUMMARY_CHANNEL = defineString('WORK_SUMMARY_CHANNEL', { default: '' }); // channel ID or name for the Monday post; empty = off
+const AUDIT_SHEET_ID = defineString('AUDIT_SHEET_ID', { default: '' }); // Google Sheet for Bradford's weekly audit and monthly payroll reports, shared (Editor) with the functions' service account; empty = reports stay in the dashboard only
 const DAILY_UPDATES = defineString('DAILY_UPDATES', { default: 'on' }); // "off" stops the 21:00 daily update posts in SLACK_REMINDER_CHANNEL
 const on = v => { const x = (v || '').trim(); return x && x !== 'none' ? x : ''; };
 
@@ -985,7 +989,12 @@ Managers (Mary Jane, Bradford) can also ask what a team or a person did ("what d
 - Answer team by team, then one line per person: what they finished, with the links from highlights, what is overdue, and any gaps. Say which tools are not connected yet, from notConnected. Never invent work that is not in the result.
 - Call list_teams for who is in which team, their tools, and which tools are connected.
 These two tools are for managers only; for anyone else they return an error, and you must not describe other people's work.
-Never discuss pay or rates, and never discuss other people's hours or work except through team_work for a manager.`;
+Hours audit (managers only; the tools are not listed for anyone else):
+- get_approval_statuses for a month, then get_audit_flags (status submitted, page through nextOffset; then approved). Drill into a person with get_team_timesheets. get_payroll_summary for pay; get_weekly_audit_summary for a week.
+- Every entry has a classification: ready_for_approval, requires_clarification (send the contractor the followUpDraft, reworded if needed) or requires_manager_review. Present them in those three groups.
+- Ready for approval is a recommendation only. You never approve, return or edit entries, change rates or authorise payments: Mary Jane does that in the tracker. Proof links are not verified just because they exist; check them with the user's connected tools when asked, and say when you could not.
+- Keep pay and rates private to the manager who asked.
+Never discuss pay or rates (except the hours audit tools for a manager), and never discuss other people's hours or work except through team_work or the audit tools for a manager.`;
 
 const fileRef = { type: 'object', properties: { download_url: { type: 'string' }, file_id: { type: 'string' }, name: { type: 'string' }, mime_type: { type: 'string' } } };
 const TOOLS = [
@@ -1051,6 +1060,10 @@ const TOOLS = [
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
 ];
 
+const AUDIT_TITLES = { get_team_timesheets: 'Team timesheets (audit)', get_approval_statuses: 'Approval status counts', get_payroll_summary: 'Payroll summary', get_audit_flags: 'Audit flags', get_weekly_audit_summary: 'Weekly audit summary' };
+const AUDIT_MCP = AUDIT_TOOLS.map(t => ({ ...t, title: AUDIT_TITLES[t.name] || t.name, description: `Managers only. ${t.description}`, securitySchemes: [{ type: 'oauth2', scopes: ['timesheet'] }] }));
+const AUDIT_NAMES = new Set(AUDIT_MCP.map(t => t.name));
+
 // preview_day: same tasks as submit_daily_report; nothing is saved. Uses the submit tool's task schema.
 {
   const submit = TOOLS.find(t => t.name === 'submit_daily_report');
@@ -1067,6 +1080,11 @@ async function callTool(name, args, contractor, trackerUrl) {
     const report = validateReport(args || {}, { fileNames: names });
     return { status: 200, body: { table: dayTable(report), totalHours: Math.round(report.tasks.reduce((s, t) => s + t.hours, 0) * 100) / 100, problems: report.problems,
       next: report.problems.length ? 'Fix these problems with the user, then call preview_day again.' : 'Show the table exactly as written, then ask: "Reply yes to save, or tell me what to change."' } };
+  }
+  if (AUDIT_NAMES.has(name)) {
+    // The sign-in token was issued after Google sign-in for this email; the manager role is re-checked on every call.
+    try { return { status: 200, body: await callAuditTool(db, { email: contractor.email, email_verified: true }, name, args || {}, { requireScope: false }) }; }
+    catch (e) { if (e instanceof AuditError) return { status: e.code, body: { error: e.message } }; throw e; }
   }
   if (name === 'team_work' || name === 'list_teams') {
     if (!(await isManager(contractor.email))) return { status: 403, body: { error: "Only managers can see the team's work." } };
@@ -1097,7 +1115,7 @@ async function rpc(msg, contractor, req) {
   switch (msg.method) {
     case 'initialize': return ok({ protocolVersion: msg.params?.protocolVersion || '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'alpha-city-hours', title: 'Alpha City Hours', version: '3.0.0' }, instructions: INSTRUCTIONS });
     case 'ping': return ok({});
-    case 'tools/list': return ok({ tools: TOOLS });
+    case 'tools/list': return ok({ tools: (await isManager(contractor.email)) ? [...TOOLS, ...AUDIT_MCP] : TOOLS });
     case 'tools/call': {
       const out = await callTool(msg.params?.name, msg.params?.arguments || {}, contractor, base(req));
       if (!out) return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Unknown tool: ${msg.params?.name}` } };
@@ -1212,4 +1230,88 @@ export const dailyUpdates = onSchedule({ ...common, schedule: '0 21 * * 1-5', ti
 export const workSummaryPost =onSchedule({ ...common, schedule: '30 8 * * 1', timeZone: 'Africa/Lagos' }, async () => { logger.info('work summary', await runWorkPost()); });
 
 // exported for tests
-export const _internal = { app, runScoring, runDailyNudge, runReminder, saveDay, contractorFor, openapi, dow, TOOLS, workPeriod };
+// ---- Hours audit: advisory only. Writes audit summaries and reports; never touches entries, approvals, rates or pay. ----
+const auditMonthRef = m => db.doc(`hoursAuditMonths/${m}`);
+const prevMonth = m => { const t = new Date(`${m}-01T00:00:00Z`); t.setUTCDate(0); return t.toISOString().slice(0, 7); };
+async function auditRefresh(month) {
+  const ref = auditMonthRef(month); const revision = (await ref.get()).data()?.revision || 0;
+  const a = await loadMonth(db, month);
+  const entries = Object.fromEntries(a.results.map(r => [r.id, { c: r.classification, f: r.flags.map(f => f.code) }]));
+  const published = await db.runTransaction(async t => {
+    if (((await t.get(ref)).data()?.revision || 0) !== revision) return false; // a change arrived: stays dirty for the next run
+    t.set(ref, { month, revision, dirty: false, computedAt: a.computedAt, version: a.version, summary: a.summary, entries }, { merge: false });
+    return true;
+  });
+  logger.info('hours audit', { month, published, entries: a.summary.entries, flagged: a.summary.flagged });
+  return a;
+}
+const openIssue = r => (r.status === 'submitted' && r.classification !== 'ready_for_approval') || (r.status === 'approved' && r.flags.length);
+async function sheetWrite(tab, header, rows) {
+  const id = on(AUDIT_SHEET_ID.value()); if (!id || !rows.length) return { skipped: id ? 'nothing to write' : 'AUDIT_SHEET_ID not set' };
+  const md = await fetch('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token?scopes=https://www.googleapis.com/auth/spreadsheets', { headers: { 'Metadata-Flavor': 'Google' } });
+  if (!md.ok) throw new Error(`metadata token ${md.status}`);
+  const h = { Authorization: `Bearer ${(await md.json()).access_token}`, 'Content-Type': 'application/json' };
+  const api = `https://sheets.googleapis.com/v4/spreadsheets/${id}`;
+  const meta = await (await fetch(`${api}?fields=sheets.properties.title`, { headers: h })).json();
+  if (meta.error) throw new Error(`sheet ${meta.error.code} ${meta.error.message}`);
+  if (!(meta.sheets || []).some(x => x.properties.title === tab)) {
+    await fetch(`${api}:batchUpdate`, { method: 'POST', headers: h, body: JSON.stringify({ requests: [{ addSheet: { properties: { title: tab } } }] }) });
+    rows = [header, ...rows];
+  }
+  const r = await fetch(`${api}/values/${encodeURIComponent(`'${tab}'!A1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`, { method: 'POST', headers: h, body: JSON.stringify({ values: rows }) });
+  if (!r.ok) throw new Error(`sheet append ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return { wrote: rows.length, tab };
+}
+async function runAuditDaily(today = todayWAT()) {
+  const months = [...new Set([today.slice(0, 7), prevMonth(today.slice(0, 7))])];
+  const audits = []; for (const m of months) audits.push(await auditRefresh(m));
+  const items = audits.flatMap(a => a.results).filter(openIssue);
+  const before = (await db.doc(`hoursAuditReports/daily-${addDays(today, -1)}`).get()).data();
+  const seen = new Set((before?.items || []).map(i => i.id));
+  const report = { kind: 'daily', date: today, createdAt: new Date().toISOString(), outstanding: items.length,
+    clarification: items.filter(r => r.classification === 'requires_clarification').length,
+    managerReview: items.filter(r => r.classification === 'requires_manager_review').length,
+    approvedExceptions: items.filter(r => r.status === 'approved').length,
+    newSinceYesterday: before ? items.filter(r => !seen.has(r.id)).length : null,
+    items: items.slice(0, 300).map(r => ({ id: r.id, name: r.name, date: r.date, start: r.start, end: r.end, status: r.status, classification: r.classification, codes: r.flags.map(f => f.code) })) };
+  await db.doc(`hoursAuditReports/daily-${today}`).set(report);
+  return report;
+}
+async function runAuditWeekly(today = todayWAT()) {
+  for (const m of new Set([today.slice(0, 7), prevMonth(today.slice(0, 7))])) await auditRefresh(m);
+  const w = await weekSummary(db, lastMonday(today));
+  await db.doc(`hoursAuditReports/weekly-${w.weekStart}`).set({ kind: 'weekly', createdAt: new Date().toISOString(), ...w });
+  const c = w.byClassification;
+  const sheet = await sheetWrite('Weekly audit',
+    ['Week', 'Entries', 'Ready for approval', 'Requires clarification', 'Requires manager review', 'Approved', 'Hours submitted', 'Hours approved', 'Top flags', 'People with open issues'],
+    [[`${w.weekStart} to ${w.weekEnd}`, w.entries, c.ready_for_approval || 0, c.requires_clarification || 0, c.requires_manager_review || 0, (c.approved_no_exception || 0),
+      w.hoursByStatus.submitted || 0, w.hoursByStatus.approved || 0,
+      Object.entries(w.flagsByType).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} ${n}`).join(', '),
+      w.peopleWithIssues.map(p => `${p.name} (${p.clarification + p.managerReview})`).join(', ')]]).catch(e => ({ error: String(e.message || e) }));
+  logger.info('hours audit weekly', { week: w.weekStart, sheet });
+  return { ...w, sheet };
+}
+async function runAuditPayroll(month) {
+  const a = await auditRefresh(month);
+  await db.doc(`hoursAuditReports/payroll-${month}`).set({ kind: 'payroll', month, createdAt: new Date().toISOString(), summary: a.summary, rows: a.payroll });
+  const sheet = await sheetWrite('Monthly payroll',
+    ['Month', 'Name', 'Approved hours', 'Pending hours', 'Returned hours', 'Hourly rate (USD)', 'Estimated payable (USD)', 'Flags', 'Generated'],
+    a.payroll.filter(p => p.approvedHours || p.pendingHours || p.flags.length).map(p => [month, p.name, p.approvedHours, p.pendingHours, p.returnedHours, p.rate ?? 'missing', p.estimatedPayable ?? 'unknown', p.flags.map(f => f.code).join(', '), new Date().toISOString().slice(0, 16)])
+  ).catch(e => ({ error: String(e.message || e) }));
+  logger.info('hours audit payroll', { month, sheet });
+  return { month, sheet };
+}
+export const hoursAuditEntryChanged = onDocumentWritten({ region: REGION, document: 'entries/{entryId}' }, async event => {
+  const months = new Set([event.data?.before?.data()?.month, event.data?.after?.data()?.month].filter(monthOK));
+  await Promise.all([...months].map(m => auditMonthRef(m).set({ dirty: true, revision: FieldValue.increment(1), changedAt: FieldValue.serverTimestamp() }, { merge: true })));
+});
+export const hoursAuditQueue = onSchedule({ region: REGION, schedule: 'every 15 minutes', timeZone: 'Africa/Lagos', timeoutSeconds: 540, maxInstances: 1 }, async () => {
+  const dirty = await db.collection('hoursAuditMonths').where('dirty', '==', true).limit(10).get();
+  for (const d of dirty.docs) if (monthOK(d.id)) await auditRefresh(d.id);
+});
+export const hoursAuditDaily = onSchedule({ region: REGION, schedule: '0 9 * * *', timeZone: 'Africa/Lagos', timeoutSeconds: 540 }, async () => { const r = await runAuditDaily(); logger.info('hours audit daily', { outstanding: r.outstanding }); });
+export const hoursAuditWeekly = onSchedule({ region: REGION, schedule: '30 12 * * 1', timeZone: 'Africa/Lagos', timeoutSeconds: 540 }, async () => { await runAuditWeekly(); });
+// Monthly payroll report for the month before, on the 5th (after the Wednesday approval deadline).
+export const hoursAuditMonthly = onSchedule({ region: REGION, schedule: '0 10 5 * *', timeZone: 'Africa/Lagos', timeoutSeconds: 540 }, async () => { await runAuditPayroll(prevMonth(todayWAT().slice(0, 7))); });
+
+export const _internal = { runAuditDaily, runAuditWeekly, runAuditPayroll, app, runScoring, runDailyNudge, runReminder, saveDay, contractorFor, openapi, dow, TOOLS, workPeriod };
